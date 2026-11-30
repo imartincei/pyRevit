@@ -146,6 +146,25 @@ public class McpRunResultsTests {
         }
 
         [Fact]
+        public void DryRunDeletedElementsAreNamedInlineAndCapped() {
+            var changes = Changes(deleted: 30);
+            changes["deleted"] = new JArray(Enumerable.Range(1, 30));
+            changes["deleted_elements"] = new JArray(Enumerable.Range(1, 30).Select(id => new JObject {
+                ["id"] = id,
+                ["group"] = "Dimensions",
+                ["name"] = "Linear",
+                ["owner_view"] = "Level 1",
+            }));
+
+            var compact = PyRevitMcpRunResults.Compact(Run("dry_run", changes))["changes"];
+
+            var named = (JArray)compact["deleted_elements"];
+            Assert.Equal(20, named.Count);
+            Assert.Equal("Dimensions", named[0].Value<string>("group"));
+            Assert.Equal("Level 1", named[0].Value<string>("owner_view"));
+        }
+
+        [Fact]
         public void ModifiedAndDeletedListsAreCappedAtTwentyAndPointToGetRunForUpToFifty() {
             var changes = Changes(modified: 120, deleted: 30);
             changes["modified"] = new JArray(Enumerable.Range(1, 50).Select(id => new JObject { ["id"] = id }));

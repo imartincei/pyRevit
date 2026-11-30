@@ -11,7 +11,7 @@ Read the `pyrevit-library` skill first and use `lookup_pyrevit_api` to find a ma
 
 1. Call `get_context` before writing a script. It reports the active document, view, selection, Revit version, policy, and Python engine.
 2. Use `inspect_elements` and `lookup_revit_api` to verify types, members, and element ids.
-3. Use `run_query` to inspect data. Use `run_modify` with `dry_run=true` before an actual change.
+3. Use `run_query` to inspect data. Use `run_modify` with `dry_run=true` before an actual change. Always dry-run a script that deletes, and run it for real with the exact same script and inputs: the dry run's `deleted_elements` names what Revit deletes along with your targets (dimensions, tags, hosted elements), and only then can the approval prompt show the user those names.
 4. Use `get_run` when the immediate response is truncated or reports a persistence warning.
 
 ## Runtime contract
