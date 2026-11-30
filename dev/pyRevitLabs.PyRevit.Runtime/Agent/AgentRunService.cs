@@ -731,6 +731,10 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
     /// open group. <see cref="End"/> turns it off in a second transaction, so the group ends
     /// with no net view change whether it is assimilated or rolled back. A view that already
     /// has a temporary hide/isolate is left alone, so the user's own isolation is never lost.
+    /// Views that cannot use temporary visibility modes (the Project Browser, schedules, sheets
+    /// and other non-graphical views that Revit can report as active) only get the selection:
+    /// isolating in them can appear to succeed while turning it off again throws, and a throw
+    /// in <see cref="End"/> discards an approved run.
     /// </remarks>
     internal sealed class AgentViewPreview {
         private const string TransactionName = "pyRevit Agent preview";
@@ -762,7 +766,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             }
 
             var view = uidoc.ActiveView;
-            if (view == null || view.IsTemplate || view.IsTemporaryHideIsolateActive()) {
+            if (view == null || view.IsTemplate || !view.CanUseTemporaryVisibilityModes() || view.IsTemporaryHideIsolateActive()) {
                 uidoc.RefreshActiveView();
                 return new AgentViewPreview(doc, null,
                     "The changed elements are selected in the active view.");
