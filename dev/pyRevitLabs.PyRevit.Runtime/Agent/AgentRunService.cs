@@ -66,6 +66,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         private const int MaxChangeSamples = 50;
         private const string ExportDirName = "exports";
 
+        private static readonly AgentDeletedLabelCache deletedLabels = new AgentDeletedLabelCache();
+
         private static AgentPolicy ReadPolicy() {
             var policy = PyRevitConfigs.GetAgentPolicy();
             if (policy == PyRevitConsts.ConfigsAgentPolicyReadOnly)
@@ -150,7 +152,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                     timings.Lap("decide");
                     AgentPendingRecord.Write(request, runId, runDir);
                     AgentHost.AwaitTabApproval(highlight);
-                    var answer = AgentApproval.Ask(uidoc, request.Title, guard.Changes, changes, guard.Failures, request.CallerGone);
+                    var changeDetails = DescribeForApproval(uidoc.Document, guard.Changes, request, runId);
+                    var answer = AgentApproval.Ask(uidoc, request.Title, guard.Changes, changeDetails, guard.Failures, request.CallerGone);
                     timings.Lap("approval");
                     if (answer == AgentApprovalAnswer.Approved) {
                         Commit(guard, uidoc.Document, request, runId);
@@ -197,6 +200,64 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         private static void Commit(AgentRunGuard guard, Document doc, AgentRunRequest request, string runId) {
             guard.Assimilate();
             AgentCommitSentinel.Remember(doc, runId, request.Title, guard.Changes.Added);
+        }
+
+        private static string DeletedLabelKey(Document doc, AgentRunRequest request) {
+            var document = string.IsNullOrEmpty(doc.PathName) ? doc.Title : doc.PathName;
+            return AgentDeletedLabelCache.KeyOf(document, request.Script, request.InputsJson);
+        }
+
+        /// <summary>
+        /// The change section of the approval prompt. Must be called while the run's group is
+        /// open, so added and modified elements can be read in their changed form.
+        /// </summary>
+        /// <remarks>
+        /// Never throws: a failure to read the model falls back to the counts, so a labelling
+        /// problem can't turn into a host error that discards a run the user hasn't seen yet.
+        /// </remarks>
+        private static string DescribeForApproval(Document doc, AgentChangeSet changeSet, AgentRunRequest request, string runId) {
+            var deletedIds = changeSet.Deleted;
+            try {
+                var deleted = deletedIds.Count == 0
+                    ? new List<AgentChangeLabel>()
+                    : deletedLabels.Match(DeletedLabelKey(doc, request), deletedIds.Select(AgentIds.ToValue).ToList());
+                return AgentApprovalSummary.Describe(
+                    AgentElementLabels.Label(doc, changeSet.Added),
+                    AgentElementLabels.Label(doc, changeSet.Modified),
+                    deletedIds.Count,
+                    deleted);
+            }
+            catch (Exception ex) {
+                logger.Warn("Agent run {0}: describing the changes for the approval prompt failed: {1}", runId, ex.Message);
+                return string.Format("Added: {0}   Modified: {1}   Deleted: {2}",
+                    changeSet.Added.Count, changeSet.Modified.Count, deletedIds.Count);
+            }
+        }
+
+        /// <summary>
+        /// After a dry run's rollback, names the elements it deleted in <c>deleted_elements</c> and
+        /// remembers them for the approval prompt of the matching modify run.
+        /// </summary>
+        /// <remarks>
+        /// Call only after a clean rollback: the deleted elements exist again then, and this is
+        /// the only point where they can be read. A dry run with no deletions forgets the last
+        /// labels, so a stale entry can't outlive the script that produced it.
+        /// </remarks>
+        private static void DescribeDeletedAfterRollback(Document doc, AgentChangeSet changeSet, JObject changes, AgentRunRequest request, string runId) {
+            var deletedIds = changeSet.Deleted;
+            if (deletedIds.Count == 0) {
+                deletedLabels.Forget();
+                return;
+            }
+            try {
+                var labels = AgentElementLabels.Label(doc, deletedIds);
+                changes["deleted_elements"] = new JArray(labels.Take(MaxChangeSamples).Select(label => label.ToJson()));
+                deletedLabels.Remember(DeletedLabelKey(doc, request), labels);
+            }
+            catch (Exception ex) {
+                deletedLabels.Forget();
+                logger.Warn("Agent run {0}: naming the dry run's deleted elements failed: {1}", runId, ex.Message);
+            }
         }
 
         /// <remarks>
@@ -305,6 +366,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                         timings.Lap("decide");
                         verdict = CarryOut(verdict, guard, context, uidoc, request, runId, runDir, exitCode, changes, highlight, timings);
                         timings.Lap("guard_release");
+                        if (verdict == AgentRunVerdict.DryRunRolledBack && doc != null && !guard.RollbackFailed)
+                            DescribeDeletedAfterRollback(doc, guard.Changes, changes, request, runId);
 
                         var approval = AgentRunDecision.Approval(verdict);
                         if (approval != null)
@@ -523,7 +586,6 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
     /// subscribed could answer the prompt for the user.
     /// </remarks>
     internal static class AgentApproval {
-        private const int MaxListedCategories = 15;
         private const uint YesNoQuestionDefaultNo = 0x4 | 0x20 | 0x100;
         private const int Yes = 6;
 
@@ -577,15 +639,16 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         /// up closes the prompt as if the user had chosen No. An answer the user gave before the
         /// prompt closed still counts.
         /// </remarks>
+        /// <param name="changeDetails">The change section from <see cref="AgentApprovalSummary"/>.</param>
         public static AgentApprovalAnswer Ask(
-            UIDocument uidoc, string title, AgentChangeSet changeSet, JObject changes, JArray failures, CancellationToken callerGone) {
+            UIDocument uidoc, string title, AgentChangeSet changeSet, string changeDetails, JArray failures, CancellationToken callerGone) {
             if (callerGone.IsCancellationRequested)
                 return AgentApprovalAnswer.CallerGone;
             var previousSelection = uidoc.Selection.GetElementIds();
             var preview = AgentViewPreview.Show(uidoc, changeSet.Touched);
 
             var text = "An agent wants to modify the model." + Environment.NewLine + Environment.NewLine
-                + BuildSummary(uidoc.Document.Title, title, changes, failures, preview.Description) + Environment.NewLine + Environment.NewLine
+                + BuildSummary(uidoc.Document.Title, title, changeDetails, failures, preview.Description) + Environment.NewLine + Environment.NewLine
                 + "Keep these changes? Yes commits them as a single undoable operation. "
                 + "No rolls the model back to its state before the run.";
             var dismissal = new PromptDismissal(GetCurrentThreadId());
@@ -694,22 +757,12 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             }
         }
 
-        private static string BuildSummary(string documentTitle, string title, JObject changes, JArray failures, string previewDescription) {
+        private static string BuildSummary(string documentTitle, string title, string changeDetails, JArray failures, string previewDescription) {
             var summary = new StringBuilder();
             summary.AppendLine("Document: " + documentTitle);
-            summary.AppendLine(string.Format(
-                "Added: {0}   Modified: {1}   Deleted: {2}",
-                changes.Value<int>("added_count"),
-                changes.Value<int>("modified_count"),
-                changes.Value<int>("deleted_count")));
             summary.AppendLine("Operation: " + title);
-
-            var byCategory = changes["by_category"] as JObject;
-            if (byCategory != null && byCategory.Count > 0) {
-                summary.AppendLine();
-                foreach (var pair in byCategory.Properties().Take(MaxListedCategories))
-                    summary.AppendLine("  " + pair.Name + ": " + pair.Value);
-            }
+            summary.AppendLine();
+            summary.AppendLine(changeDetails);
 
             if (failures.Count > 0) {
                 summary.AppendLine();

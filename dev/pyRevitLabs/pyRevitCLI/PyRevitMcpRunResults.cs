@@ -338,6 +338,8 @@ namespace pyRevitCLI {
                 compact["modified"] = new JArray(modified.Take(MaxChangeIds));
             if (changes["deleted"] is JArray deleted && deleted.Count > 0)
                 compact["deleted_ids"] = new JArray(deleted.Take(MaxChangeIds));
+            if (changes["deleted_elements"] is JArray deletedElements && deletedElements.Count > 0)
+                compact["deleted_elements"] = new JArray(deletedElements.Take(MaxChangeIds));
             CopyIfNotEmpty(changes, compact, "other_documents");
             if (changes.Value<int>("added_count") > MaxChangeIds || changes.Value<int>("modified_count") > MaxChangeIds || changes.Value<int>("deleted_count") > MaxChangeIds)
                 compact["details"] = $"Each list here stops at {MaxChangeIds} elements; get_run(run_id) lists up to 50 of each kind, with the names and classes of added elements.";

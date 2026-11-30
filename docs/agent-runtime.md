@@ -61,8 +61,11 @@ runtime is independent of the Routes server and doesn't need it enabled.
 4. **Ask your agent about the model**, for example *"How many doors on Level 2 have no
    Mark?"* or *"Set the Comments of the selected walls to 'Check fire rating'"*. Changes
    show an approval prompt in Revit, with the changed elements selected and temporarily
-   isolated in the active view. *Keep* commits them as one undo entry named
-   `Agent: <title>`; *Discard* rolls them back.
+   isolated in the active view. The prompt lists what was added, modified and deleted, counted
+   by category with a few names; view templates are counted apart from views, and the sketches,
+   sketch planes and other elements Revit updates on its own are only counted as Revit
+   internals. *Keep* commits them as one undo entry named `Agent: <title>`; *Discard* rolls
+   them back.
 
 To remove the server: `pyrevit mcp uninstall <client>`. `pyrevit mcp uninstall --all` removes
 the user-level entry from every client, and the pyRevit uninstaller runs it with `--owned`, which
@@ -165,8 +168,13 @@ element (Project Information), deleted 1 element`. It names up to 3 families and
 frequent categories, then `+N more`, and reads `no changes` for an empty set. Then come
 counts, `by_category`, `added_ids`, `added_families` (id, category, name and class of every
 added family and type, system types included), `modified` (the same fields) and
-`deleted_ids`, each capped at 20 entries. The full record, with up to 50 of each, stays available through
-`get_run`. `AttributeError` and `TypeError` failures carry a `hint` that names the
+`deleted_ids`, each capped at 20 entries. A dry run also returns `deleted_elements`: after
+its rollback the deleted elements exist again, so the host names them (id, `group`, `name`,
+`owner_view` for view-specific elements such as dimensions, and `internal` for Revit
+bookkeeping). A modify run on the same document with the same script and inputs that deletes
+exactly the same ids shows those names in its approval prompt; otherwise the prompt says the
+deletions are not identified. Dry-run a script that deletes before running it for real. The
+full record, with up to 50 of each, stays available through `get_run`. `AttributeError` and `TypeError` failures carry a `hint` that names the
 `lookup_revit_api` call to make, for example `'Collector' does not exist in
 Autodesk.Revit.DB` or `check the overloads of 'FilteredElementCollector.OfCategory'`.
 
@@ -1207,7 +1215,10 @@ Choices made on purpose, with the reason, so they aren't reopened as bugs:
   runs inside the script's own API call, so Revit gives no way to tell who opened it.
 - **`deleted_ids` carries ids only.** The change set is described while the run's group is still
   open, when deleted elements no longer exist, so their category, name and class can't be read.
-  Only a run that rolls back could describe them, after the rollback.
+  A dry run names them in `deleted_elements` after its rollback, and the host keeps the names of
+  the last dry run for the approval prompt of a modify run that deletes exactly the same ids
+  with the same script and inputs. A modify run is not run twice to name its deletions: scripts
+  aren't guaranteed to repeat, and the extra run would double the time of every deleting run.
 - **Traced runs are slower.** When the `__agent_start__` rewrite can't prove it wraps every
   `Start` call, the runner traces the script to find open transactions and checks the attributes
   of every local on every traced line. Measured on IronPython 2.7: 1.6 times slower with
